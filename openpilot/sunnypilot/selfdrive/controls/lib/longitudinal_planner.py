@@ -10,6 +10,7 @@ from opendbc.car import structs
 from openpilot.common.constants import CV
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
+from openpilot.selfdrive.controls.lib.scc_max_drop import read_scc_max_drop
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist import SpeedLimitAssist
@@ -46,6 +47,8 @@ class LongitudinalPlannerSP:
     self.output_v_target = 0.
     self.output_a_target = 0.
     self.stop_hold = StopHold()
+    self._scc_max_drop = read_scc_max_drop()
+    self._scc_max_drop_frame = 0
 
   # LongitudinalPlanner assigns this every frame: a release shorter than the debounce keeps the stop
   @property
@@ -66,6 +69,18 @@ class LongitudinalPlannerSP:
 
     # Smart Cruise Control
     self.scc.update(sm, long_enabled, long_override, v_ego, a_ego, v_cruise)
+    if self._scc_max_drop_frame % 40 == 0:
+      self._scc_max_drop = read_scc_max_drop()
+    self._scc_max_drop_frame += 1
+
+    scc_vision_v, scc_vision_a = self.scc.vision.output_v_target, self.scc.vision.output_a_target
+    scc_map_v, scc_map_a = self.scc.map.output_v_target, self.scc.map.output_a_target
+    if self._scc_max_drop > 0:
+      min_scc_v = max(v_cruise - self._scc_max_drop * CV.MPH_TO_MS, 0.0)
+      if self.scc.vision.is_active:
+        scc_vision_v = max(scc_vision_v, min_scc_v)
+      if self.scc.map.is_active:
+        scc_map_v = max(scc_map_v, min_scc_v)
 
     # Speed Limit Resolver
     self.resolver.update(v_ego, sm)
@@ -77,8 +92,8 @@ class LongitudinalPlannerSP:
 
     targets = {
       LongitudinalPlanSource.cruise: (v_cruise, a_ego),
-      LongitudinalPlanSource.sccVision: (self.scc.vision.output_v_target, self.scc.vision.output_a_target),
-      LongitudinalPlanSource.sccMap: (self.scc.map.output_v_target, self.scc.map.output_a_target),
+      LongitudinalPlanSource.sccVision: (scc_vision_v, scc_vision_a),
+      LongitudinalPlanSource.sccMap: (scc_map_v, scc_map_a),
       LongitudinalPlanSource.speedLimitAssist: (self.sla.output_v_target, self.sla.output_a_target),
     }
 
